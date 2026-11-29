@@ -6,7 +6,9 @@ It speaks the same line protocol on port 6000 as sys-botbase so existing clients
 
 ## whats changed
 
-There's auth now. On first boot it writes `/config/sys-nxctl/config.ini` with a random token and every client has to send `auth <token>` before anything else. 3 wrong tries and you get kicked. Leave `token=` empty to turn it off.
+There's auth now. Every client has to send `auth <token>` before anything else, and the token defaults to your console's serial number, the one on the sticker. That works with blank prodinfo too, it reads the real serial off the name of Atmosphère's prodinfo backup in `/atmosphere/automatic_backups`. If it cant find one you get a random token instead. Either way it ends up in `/config/sys-nxctl/config.ini` on first boot, change it to whatever or leave `token=` empty to turn auth off.
+
+3 wrong tries and you get kicked, and every 5 wrong tries in total (across all connections) locks auth for a bit, starting at 30s and doubling up to about an hour.
 
 `framing 1` makes every command finish with `ok` or `err <reason>`. sys-botbase doesnt answer writes at all, so there's no way to tell if a click went through or when it was done.
 
@@ -22,7 +24,7 @@ Wrong argument counts error out too instead of silently doing nothing. All the c
 
 ## install
 
-Grab the zip from the latest build in Actions (or build it) and extract it to the root of your SD card. Turn sys-botbase off first since both want port 6000, just delete `atmosphere/contents/430000000000000B/flags/boot2.flag`. Reboot and your token is in `/config/sys-nxctl/config.ini`.
+Grab the zip from the latest build in Actions (or build it) and extract it to the root of your SD card. Turn sys-botbase off first since both want port 6000, just delete `atmosphere/contents/430000000000000B/flags/boot2.flag`. Reboot and connect w/ your serial as the token.
 
 Its early and I havent run it on real hardware yet, so keep sys-botbase around in case.
 

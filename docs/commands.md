@@ -4,7 +4,7 @@
 
 these are new, everything below is the same as sys-botbase.
 
-- `auth <token>` has to come first when a token is set in `/config/sys-nxctl/config.ini`. replies `ok` or `err bad token`. 3 bad tries and you get disconnected
+- `auth <token>` has to come first when a token is set in `/config/sys-nxctl/config.ini` (your serial by default, case doesnt matter). replies `ok`, `err bad token` or `err locked, try again in <n>s`. 3 bad tries and you get disconnected
 - `framing 1` turns on framed replies for this connection: every command ends with a line that's either `ok` or `err <reason>` (writes too, which used to reply with nothing). `framing 0` turns it back off
 - `nxctlVersion` prints the sys-nxctl version. `getVersion` still says 2.6 so old clients don't get confused
 

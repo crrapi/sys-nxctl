@@ -1,5 +1,7 @@
 #include "nxctl.h"
 
+#include <ctype.h>
+#include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +23,11 @@ static Mutex clients_mutex;
 
 static char cmd_err[160];
 
+// bad tokens across every connection. every 5 locks auth for a while, doubling each time,
+// so reconnecting to get 3 fresh tries doesnt help
+static u32 global_fails;
+static u64 locked_until;
+
 static void trim(char* s)
 {
     char* end = s + strlen(s);
@@ -28,12 +35,61 @@ static void trim(char* s)
         *--end = 0;
 }
 
+static bool looks_like_serial(const char* s, size_t n)
+{
+    if (n < 10 || n > 16)
+        return false;
+    bool digits = false;
+    for (size_t i = 0; i < n; i++) {
+        if (!isalnum((unsigned char)s[i]))
+            return false;
+        if (i >= 3 && s[i] != '0')
+            digits = true;
+    }
+    return digits; // blanked ones are all zeros
+}
+
+static bool copy_serial(char* out, size_t n, const char* s, size_t len)
+{
+    if (!looks_like_serial(s, len) || len >= n)
+        return false;
+    memcpy(out, s, len);
+    out[len] = 0;
+    return true;
+}
+
+// the serial on the sticker. with blank_prodinfo on atmosphere hands everyone (set:sys too)
+// the blank one, but it names its prodinfo backup after the real serial
+static bool get_serial(char* out, size_t n)
+{
+    bool found = false;
+    DIR* d = opendir("sdmc:/atmosphere/automatic_backups");
+    if (d) {
+        struct dirent* e;
+        while (!found && (e = readdir(d))) {
+            const char* end = strstr(e->d_name, "_PRODINFO.bin");
+            if (end)
+                found = copy_serial(out, n, e->d_name, end - e->d_name);
+        }
+        closedir(d);
+    }
+    if (!found && R_SUCCEEDED(setsysInitialize())) {
+        SetSysSerialNumber sn = {0};
+        if (R_SUCCEEDED(setsysGetSerialNumber(&sn)))
+            found = copy_serial(out, n, sn.number, strnlen(sn.number, sizeof sn.number));
+        setsysExit();
+    }
+    return found;
+}
+
 static void write_default_config(void)
 {
-    u8 raw[16];
-    randomGet(raw, sizeof raw);
-    for (int i = 0; i < 16; i++)
-        sprintf(&g_config.token[i * 2], "%02x", raw[i]);
+    if (!get_serial(g_config.token, sizeof g_config.token)) {
+        u8 raw[16];
+        randomGet(raw, sizeof raw);
+        for (int i = 0; i < 16; i++)
+            sprintf(&g_config.token[i * 2], "%02x", raw[i]);
+    }
 
     mkdir("sdmc:/config", 0777);
     mkdir("sdmc:/config/sys-nxctl", 0777);
@@ -41,7 +97,8 @@ static void write_default_config(void)
     if (!f)
         return;
     fprintf(f, "; sys-nxctl config, read at boot\n");
-    fprintf(f, "; clients have to send `auth <token>` first. leave it empty to turn auth off (not recommended)\n");
+    fprintf(f, "; clients have to send `auth <token>` first. defaults to your serial number (the one on\n");
+    fprintf(f, "; the sticker), random if it couldnt find it. change it to whatever, empty turns auth off\n");
     fprintf(f, "token=%s\n", g_config.token);
     fprintf(f, "port=%u\n", g_config.port);
     fclose(f);
@@ -179,13 +236,14 @@ static bool is_known(const char* name)
     return false;
 }
 
-// compare the whole thing so timing doesn't leak how much of the token matched
+// compare the whole thing so timing doesn't leak how much of the token matched.
+// ignores case so typing the serial in lowercase is fine
 static bool token_matches(const char* given)
 {
     size_t a = strlen(given), b = strlen(g_config.token);
     unsigned char diff = a != b;
     for (size_t i = 0; i < b; i++)
-        diff |= (unsigned char)g_config.token[i] ^ (unsigned char)(i < a ? given[i] : 0);
+        diff |= tolower((unsigned char)g_config.token[i]) ^ tolower((unsigned char)(i < a ? given[i] : 0));
     return diff == 0;
 }
 
@@ -220,12 +278,25 @@ void run_line(Client* c, char* line, int (*argmain)(int, char**))
         char tok[80];
         snprintf(tok, sizeof tok, "%s", given);
         trim(tok);
-        if (!g_config.token[0] || token_matches(tok)) {
+        u64 now = armGetSystemTick();
+        if (g_config.token[0] && now < locked_until) {
+            char out[64];
+            snprintf(out, sizeof out, "err locked, try again in %llus\n",
+                     (unsigned long long)((locked_until - now) / armGetSystemTickFreq() + 1));
+            c->auth_fails++;
+            reply(c, out);
+        } else if (!g_config.token[0] || token_matches(tok)) {
             c->authed = true;
             c->auth_fails = 0;
+            global_fails = 0;
             reply(c, "ok\n");
         } else {
             c->auth_fails++;
+            if (++global_fails % 5 == 0) {
+                u32 step = global_fails / 5 - 1;
+                u64 secs = 30ULL << (step > 7 ? 7 : step); // tops out around an hour
+                locked_until = now + secs * armGetSystemTickFreq();
+            }
             reply(c, "err bad token\n");
         }
         return;
